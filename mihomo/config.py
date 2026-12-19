@@ -26,9 +26,10 @@ PRIVATE_ROUTES = [
     "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
     "::/128", "::1/128", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
 ]
-EDITABLE = {"subscription_url", "subscription_download", "subscription_interval", "subscription_debug",
+EDITABLE = {"subscription_url", "subscription_download", "subscription_interval",
             "update_download", "tun_enable", "dns_servers", "direct_domains", "geodata_auto_update", "geodata_update_interval"}
-DEFAULTS = {"subscription_debug": False, "geodata_auto_update": False, "geodata_update_interval": 24}
+RETIRED_OPTIONS = {"geodata_download", "subscription_debug"}
+DEFAULTS = {"geodata_auto_update": False, "geodata_update_interval": 24}
 
 
 def atomic_json(path, value):
@@ -85,8 +86,6 @@ def validate(profile):
         raise ValueError("TUN 开关必须是布尔值")
     if profile.get("subscription_download") not in {"auto", "proxy", "direct"}:
         raise ValueError("订阅下载方式必须是 auto、proxy 或 direct")
-    if not isinstance(profile.get("subscription_debug", False), bool):
-        raise ValueError("订阅调试开关必须是布尔值")
     if profile.get("update_download", "auto") not in {"auto", "proxy", "direct"}:
         raise ValueError("软件更新下载方式必须是 auto、proxy 或 direct")
     if not isinstance(profile.get("geodata_auto_update", False), bool):
@@ -121,7 +120,8 @@ def load_profile(data, options):
             if key in previous and current[key] != previous[key]:
                 proposed[key] = copy.deepcopy(current[key])
     proposed.pop("options_hash", None)
-    proposed.pop("geodata_download", None)
+    for key in RETIRED_OPTIONS:
+        proposed.pop(key, None)
     proposed.setdefault("mode", "rule")
     proposed.setdefault("log_level", "info")
     proposed["options_snapshot"] = current

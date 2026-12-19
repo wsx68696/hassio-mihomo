@@ -18,13 +18,13 @@ from urllib.request import Request, ProxyHandler, build_opener
 BUNDLE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BUNDLE))
 
-from config import EDITABLE, atomic_json, load_profile, load_secret, make_config, trusted_ingress, validate
+from config import EDITABLE, RETIRED_OPTIONS, atomic_json, load_profile, load_secret, make_config, trusted_ingress, validate
 from downloads import DownloadError, fetch
 from updates import Updates
 from networking import InstanceLock, NetworkOwner
 from policies import (MAX_CONFIG, PolicyError, normalize_policy, prepare_providers, policy_summary,
                       TemporaryMihomo, download_configuration, validate_runtime, load_policy)
-from policies import prune_policy_assets
+from policies import clear_legacy_validation_logs, prune_policy_assets
 from geodata import prepare_geodata
 
 DATA = Path(os.environ.get("MIHOMO_DATA", "/data"))
@@ -117,15 +117,15 @@ class Controller:
     def update(self, changes):
         if not isinstance(changes, dict):
             raise ValueError("配置必须是 JSON 对象")
-        # Older setup pages can still submit the retired Geo download setting.
-        changes = {key: value for key, value in changes.items() if key != "geodata_download"}
+        # Older setup pages can still submit retired settings.
+        changes = {key: value for key, value in changes.items() if key not in RETIRED_OPTIONS}
         if set(changes) - EDITABLE:
             raise ValueError("只允许修改订阅、TUN、DNS、直连域名和更新设置")
         with self.lock:
             proposed = validate({**self.profile, **changes})
             atomic_json(self.data / "profile.json", proposed)
             self.profile = proposed
-            if set(changes) - {"subscription_url", "subscription_interval", "subscription_download", "subscription_debug",
+            if set(changes) - {"subscription_url", "subscription_interval", "subscription_download",
                               "update_download", "geodata_auto_update", "geodata_update_interval"}:
                 RELOAD.set()
 
@@ -246,11 +246,6 @@ class Controller:
                         raw, _ = fetch(url, "proxy", MAX_CONFIG, timeout=60, headers=headers, proxy=proxy)
                 else:
                     raw, _ = fetch(url, "direct", MAX_CONFIG, timeout=60, headers=headers)
-                with self.lock:
-                    debug = self.profile["subscription_debug"]
-                if debug:
-                    body = raw.decode("utf-8", errors="backslashreplace")
-                    print(f"订阅响应正文（{method}，{len(raw)} 字节）\n{body}\n订阅响应正文结束", flush=True)
                 stage = "校验或应用配置"
                 self.upload_nodes(raw, clear_subscription=False, expected_url=url)
             except DownloadError as error:
@@ -561,6 +556,7 @@ def main():
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: STOP.set())
     with InstanceLock(DATA):
+        clear_legacy_validation_logs(DATA)
         ownership = NetworkOwner(DATA)
         ownership.cleanup()
         options = json.loads((DATA / "options.json").read_text(encoding="utf-8"))
@@ -587,6 +583,12 @@ def main():
 
 
 if __name__ == "__main__":
+    if os.environ.get("MIHOMO_DIAGNOSTICS") != "1":
+        # The Supervisor collects console output. Keep Mihomo's in-memory
+        # dashboard stream independent of the container log.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+            os.dup2(sink.fileno(), sys.stderr.fileno())
     try:
         sys.exit(main())
     except Exception as error:

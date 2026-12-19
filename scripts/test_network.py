@@ -343,9 +343,6 @@ else: raise AssertionError("Main Mihomo child not found")''')
             "normal_stop_cleans_network", "unrelated_network_objects_preserved", "yaml_policy_import",
             "inline_rule_provider_matches", "file_rule_provider_matches", "mrs_rule_provider_matches", "http_proxy_provider_loaded")})
     finally:
-        validation = subprocess.run(["docker", "exec", APP, "python3", "-c", 'from pathlib import Path; p=Path("/data/validation-errors.log"); print(p.read_text()[-18000:] if p.exists() else "")'], capture_output=True, text=True)
-        (WORK / "mihomo-test-validation.log").write_text(validation.stdout + validation.stderr, encoding="utf-8")
-        print(validation.stdout + validation.stderr, flush=True)
         for container in containers:
             logs = subprocess.run(["docker", "logs", "--tail", "180", container], capture_output=True, text=True)
             (WORK / (container + ".log")).write_text(logs.stdout + logs.stderr, encoding="utf-8")

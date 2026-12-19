@@ -305,12 +305,22 @@ def free_port():
         return stream.getsockname()[1]
 
 
+def clear_legacy_validation_logs(data):
+    logs = [data / "validation-errors.log"]
+    for home in data.glob("validation-????????"):
+        if not home.is_symlink() and (home / "config.json").is_file():
+            logs.extend([home / "startup.log", home / "provider-status.json"])
+    for log in logs:
+        if log.is_file() or log.is_symlink():
+            log.unlink(missing_ok=True)
+
+
 class TemporaryMihomo:
     def __init__(self, binary, data, config, *, empty_rules=()):
         self.binary, self.data = binary, Path(data)
         self.config = local_sources(config)
         self.empty_rules = set(empty_rules)
-        self.process = self.log = self.home = None
+        self.process = self.home = None
         self.secret = secrets.token_urlsafe(24)
         self.http_port, self.proxy_port = free_port(), free_port()
         self.http = build_opener(ProxyHandler({}))
@@ -351,9 +361,9 @@ class TemporaryMihomo:
             config["dns"] = {**config.get("dns", {}), "listen": ""}
             filename = self.home / "config.json"
             atomic_json(filename, config)
-            self.log = (self.home / "startup.log").open("wb")
-            self.process = subprocess.Popen([self.binary, "-d", str(self.home), "-f", str(filename)], stdout=self.log, stderr=subprocess.STDOUT)
+            self.process = subprocess.Popen([self.binary, "-d", str(self.home), "-f", str(filename)])
             deadline = time.monotonic() + 60
+            providers, rules = {}, {}
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     raise PolicyError("配置未通过 Mihomo 实际启动校验")
@@ -361,8 +371,6 @@ class TemporaryMihomo:
                     self.api("/configs")
                     providers = self.api("/providers/proxies").get("providers", {})
                     rules = self.api("/providers/rules").get("providers", {})
-                    if os.environ.get("MIHOMO_DIAGNOSTICS") == "1":
-                        atomic_json(self.home / "provider-status.json", {"rules": rules, "proxy_provider_names": list(providers)})
                     if all(providers.get(name, {}).get("proxies") for name in config.get("proxy-providers", {})) and all(
                         name in rules and (name in self.empty_rules or rules[name].get("ruleCount", 0) > 0)
                         for name in config.get("rule-providers", {})
@@ -371,6 +379,8 @@ class TemporaryMihomo:
                 except (OSError, ValueError):
                     pass
                 time.sleep(0.2)
+            if os.environ.get("MIHOMO_DIAGNOSTICS") == "1":
+                print(json.dumps({"rules": rules, "proxy_provider_names": list(providers)}, ensure_ascii=False), flush=True)
             raise PolicyError("provider 未能在验证进程中加载，原配置已保留")
         except Exception:
             self.__exit__()
@@ -388,14 +398,7 @@ class TemporaryMihomo:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
-        if self.log is not None:
-            self.log.close()
         if self.home is not None and self.home.exists():
-            if os.environ.get("MIHOMO_DIAGNOSTICS") == "1" and (self.home / "startup.log").exists():
-                with (self.data / "validation-errors.log").open("ab") as target:
-                    target.write((self.home / "startup.log").read_bytes()[-16000:] + b"\n")
-                    if (self.home / "provider-status.json").exists():
-                        target.write((self.home / "provider-status.json").read_bytes() + b"\n")
             shutil.rmtree(self.home)
 
 

@@ -3,6 +3,7 @@ from contextlib import nullcontext, redirect_stdout
 from io import BytesIO, StringIO
 import ipaddress
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -15,6 +16,7 @@ from urllib.error import HTTPError
 ADDON = Path(__file__).resolve().parents[1] / "mihomo"
 sys.path.insert(0, str(ADDON))
 from config import PRIVATE_ROUTES, load_profile, make_config, trusted_ingress
+from policies import clear_legacy_validation_logs
 from run import Controller, RELOAD
 
 
@@ -119,21 +121,48 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "proxy 启动下载代理失败（没有已配置的代理节点"):
                 controller.refresh_subscription("https://example.invalid/subscription", "proxy")
 
-    def test_subscription_logging_records_the_complete_body_only_when_enabled(self):
-        controller = Controller(self.data, self.options)
+    def test_legacy_debug_setting_is_discarded_without_printing_the_subscription(self):
+        profile = self.data / "profile.json"
+        profile.write_text('{"subscription_debug": true}', encoding="utf-8")
+        controller = Controller(self.data, {**self.options, "subscription_debug": True})
+        self.assertNotIn("subscription_debug", json.loads(profile.read_text(encoding="utf-8")))
         url = "https://example.invalid/subscription"
         body = b'\n"fixture-subscription-content"\n\n'
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled):
-                controller.update({"subscription_url": url, "subscription_debug": enabled})
-                output = StringIO()
-                with redirect_stdout(output), patch("run.fetch", return_value=(body, "direct")):
-                    with self.assertRaises(ValueError):
-                        controller.refresh_subscription(url, "direct")
-                if enabled:
-                    self.assertIn(body.decode(), output.getvalue())
-                else:
-                    self.assertEqual(output.getvalue(), "")
+        controller.update({"subscription_url": url, "subscription_debug": True})
+        self.assertNotIn("subscription_debug", controller.snapshot())
+        output = StringIO()
+        with redirect_stdout(output), patch("run.fetch", return_value=(body, "direct")):
+            with self.assertRaises(ValueError):
+                controller.refresh_subscription(url, "direct")
+        self.assertEqual(output.getvalue(), "")
+
+    def test_app_console_is_quiet_during_normal_startup(self):
+        blocked_data = self.data / "data-file"
+        blocked_data.touch()
+        command = [sys.executable, "-B", str(ADDON / "run.py")]
+        env = {**os.environ, "MIHOMO_DATA": str(blocked_data)}
+        env.pop("MIHOMO_DIAGNOSTICS", None)
+        normal = subprocess.run(command, env=env, capture_output=True)
+        self.assertEqual((normal.returncode, normal.stdout, normal.stderr), (1, b"", b""))
+        diagnostic = subprocess.run(command, env={**env, "MIHOMO_DIAGNOSTICS": "1"}, capture_output=True)
+        self.assertEqual(diagnostic.returncode, 1)
+        self.assertIn(b"Mihomo app:", diagnostic.stderr)
+
+    def test_legacy_validation_cleanup_removes_only_generated_log_files(self):
+        home = self.data / "validation-ab12cd34"
+        home.mkdir()
+        config = home / "config.json"
+        config.write_text("{}", encoding="utf-8")
+        logs = [self.data / "validation-errors.log", home / "startup.log", home / "provider-status.json"]
+        foreign = self.data / "validation-ef56gh78"
+        foreign.mkdir()
+        foreign_log = foreign / "startup.log"
+        for path in [*logs, foreign_log]:
+            path.write_text("fixture log", encoding="utf-8")
+        clear_legacy_validation_logs(self.data)
+        self.assertFalse(any(path.exists() for path in logs))
+        self.assertTrue(config.is_file())
+        self.assertTrue(foreign_log.is_file())
 
     def test_subscription_negotiates_clash_format_and_honors_provider_user_agent(self):
         nodes = {"proxies": [{"name": "working", "type": "socks5", "server": "127.0.0.1", "port": 1080}]}
